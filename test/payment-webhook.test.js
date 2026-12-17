@@ -11,6 +11,7 @@ const OrderItem = require('../src/models/order-item.model');
 const Payment = require('../src/models/payment.model');
 const LedgerEntry = require('../src/models/ledger-entry.model');
 const WalletTransaction = require('../src/models/wallet-transaction.model');
+const OutboxJob = require('../src/models/outbox-job.model');
 
 const BASE = process.env.BASE_URL || 'http://localhost:4000';
 const LAT = 12.9716;
@@ -74,6 +75,7 @@ after(async () => {
     await LedgerEntry.deleteMany({ orderId: createdOrderId });
     await WalletTransaction.deleteMany({ orderId: createdOrderId });
     await OrderItem.deleteMany({ orderId: createdOrderId });
+    await OutboxJob.deleteMany({ orderId: createdOrderId });
     await Order.deleteOne({ _id: createdOrderId });
   }
   if (testCustomer) {

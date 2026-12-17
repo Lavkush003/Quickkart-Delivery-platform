@@ -8,6 +8,7 @@ const Order = require('../src/models/order.model');
 const OrderItem = require('../src/models/order-item.model');
 const WalletTransaction = require('../src/models/wallet-transaction.model');
 const Inventory = require('../src/models/inventory.model');
+const OutboxJob = require('../src/models/outbox-job.model');
 
 const BASE = process.env.BASE_URL || 'http://localhost:4000';
 const LAT = 12.9716;
@@ -76,6 +77,7 @@ after(async () => {
     const orders = await Order.find({ userId: testCustomer._id }).select('_id').lean();
     const orderIds = orders.map((o) => o._id);
     await OrderItem.deleteMany({ orderId: { $in: orderIds } });
+    await OutboxJob.deleteMany({ orderId: { $in: orderIds } });
     await WalletTransaction.deleteMany({ userId: testCustomer._id });
     await Order.deleteMany({ _id: { $in: orderIds } });
     await User.deleteOne({ _id: testCustomer._id });

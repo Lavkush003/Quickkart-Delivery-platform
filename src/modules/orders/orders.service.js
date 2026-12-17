@@ -9,9 +9,8 @@ const Payment = require('../../models/payment.model');
 const WalletTransaction = require('../../models/wallet-transaction.model');
 const Counter = require('../../models/counter.model');
 const IdempotencyKey = require('../../models/idempotency-key.model');
-const notificationClient = require('../../integrations/notification.client');
-const invoiceClient = require('../../integrations/invoice.client');
-const riderClient = require('../../integrations/rider.client');
+const OutboxJob = require('../../models/outbox-job.model');
+const { triggerOutbox } = require('../../jobs/outbox-worker');
 const { haversineKm, deliveryFeeForKm } = require('../../utils/geo');
 const { withTransaction } = require('../../utils/transaction');
 const { HttpError, badRequest, notFound, forbidden } = require('../../utils/http-error');
@@ -145,7 +144,7 @@ async function placeOrder(customer, body, rawIdempotencyKey) {
     }
   }
 
-  let order;
+  let summary;
   let store;
   try {
     const mergedItems = mergeOrderItems(items);
@@ -162,7 +161,7 @@ async function placeOrder(customer, body, rawIdempotencyKey) {
 
     const deliveryFee = deliveryFeeForKm(distanceKm);
 
-    const committed = await withTransaction(async (session) => {
+    summary = await withTransaction(async (session) => {
       const products = await Product.find({ _id: { $in: productObjectIds } })
         .select('vendorId status name price')
         .session(session)
@@ -249,19 +248,29 @@ async function placeOrder(customer, body, rawIdempotencyKey) {
         );
       }
 
-      const summary = formatOrderSummary(createdOrder, store);
+      // Enqueue post-order notifications, invoice, and rider dispatch inside the same transaction.
+      await OutboxJob.create(
+        [
+          {
+            type: 'order.post_place',
+            orderId: createdOrder._id,
+            payload: { customerPhone: customer.phone },
+          },
+        ],
+        { session },
+      );
+
+      const formatted = formatOrderSummary(createdOrder, store);
       if (idemRecord) {
         await IdempotencyKey.updateOne(
           { _id: idemRecord._id },
-          { $set: { status: 'completed', responseBody: summary } },
+          { $set: { status: 'completed', responseBody: formatted } },
           { session },
         );
       }
 
-      return createdOrder;
+      return formatted;
     });
-
-    order = committed;
   } catch (err) {
     if (idemRecord) {
       await IdempotencyKey.deleteOne({ _id: idemRecord._id, status: 'in_progress' }).catch(() => {});
@@ -269,25 +278,9 @@ async function placeOrder(customer, body, rawIdempotencyKey) {
     throw err;
   }
 
-  // 5. notify, invoice, rider
-  await notificationClient.sendOrderPlaced(order, customer);
-  await notificationClient.sendStoreNewOrder(order);
-  const invoice = await invoiceClient.generateInvoice(order);
-  const rider = await riderClient.assignRider(order);
-
-  order.invoiceNumber = invoice.invoiceNumber;
-  order.riderName = rider.riderName;
-  await order.save();
-
-  const finalSummary = formatOrderSummary(order, store);
-  if (idemRecord) {
-    await IdempotencyKey.updateOne(
-      { _id: idemRecord._id },
-      { $set: { responseBody: finalSummary } },
-    ).catch(() => {});
-  }
-
-  return finalSummary;
+  // Wake outbox worker asynchronously without blocking the HTTP response.
+  triggerOutbox();
+  return summary;
 }
 
 function formatOrderSummary(order, store) {
