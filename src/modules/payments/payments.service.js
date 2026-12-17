@@ -6,6 +6,7 @@ const Order = require('../../models/order.model');
 const Payment = require('../../models/payment.model');
 const LedgerEntry = require('../../models/ledger-entry.model');
 const WalletTransaction = require('../../models/wallet-transaction.model');
+const { withTransaction } = require('../../utils/transaction');
 const { badRequest, unauthorized, notFound, forbidden } = require('../../utils/http-error');
 
 /**
@@ -18,6 +19,7 @@ async function initiatePayment(customer, { orderId }) {
   if (!order) throw notFound('Order not found');
   if (String(order.userId) !== String(customer._id)) throw forbidden();
   if (order.paymentMethod !== 'online') throw badRequest('Order is not an online payment order');
+  if (order.status === 'cancelled') throw badRequest('Order is cancelled');
   if (order.paymentStatus === 'paid') throw badRequest('Order is already paid');
 
   return {
@@ -60,46 +62,88 @@ async function handleGatewayWebhook(headers, rawBody, body) {
     throw badRequest('invalid webhook amount');
   }
 
-  const order = await Order.findById(orderId);
-  if (!order) throw notFound('Order not found');
+  return withTransaction(async (session) => {
+    const order = await Order.findById(orderId).session(session);
+    if (!order) throw notFound('Order not found');
+    if (order.paymentMethod !== 'online') throw badRequest('Order is not an online payment order');
 
-  if (event === 'payment.failed') {
-    await Payment.create({ orderId: order._id, gatewayRef, amount, status: 'failed', raw: body });
-    order.paymentStatus = 'failed';
-    await order.save();
+    if (event === 'payment.failed') {
+      if (order.paymentStatus === 'paid') {
+        return { received: true, duplicate: true };
+      }
+      await Payment.updateOne(
+        { gatewayRef, status: 'failed' },
+        { $setOnInsert: { orderId: order._id, gatewayRef, amount, status: 'failed', raw: body } },
+        { upsert: true, session },
+      );
+      await Order.updateOne(
+        { _id: order._id, paymentStatus: 'pending' },
+        { $set: { paymentStatus: 'failed' } },
+        { session },
+      );
+      return { received: true };
+    }
+
+    if (event !== 'payment.success') return { received: true, ignored: true };
+
+    if (Math.round(amount * 100) !== Math.round(order.grandTotal * 100)) {
+      throw badRequest('Payment amount mismatch');
+    }
+
+    const cashback = Math.round(order.grandTotal * config.cashbackRate);
+    const updatedOrder = await Order.findOneAndUpdate(
+      { _id: order._id, paymentStatus: { $in: ['pending', 'failed'] } },
+      { $set: { paymentStatus: 'paid', cashbackAmount: cashback } },
+      { new: true, session },
+    );
+
+    if (!updatedOrder) {
+      // Order is already paid (e.g. gateway retry or concurrent duplicate webhook).
+      return { received: true, duplicate: true };
+    }
+
+    await Payment.create(
+      [{ orderId: order._id, gatewayRef, amount, status: 'success', raw: body }],
+      { session },
+    );
+
+    // Store's share after platform commission, derived from authoritative order.grandTotal.
+    const vendorShare = Math.round(order.grandTotal * (1 - config.vendorCommissionRate) * 100) / 100;
+    await LedgerEntry.create(
+      [
+        {
+          vendorId: order.vendorId,
+          orderId: order._id,
+          type: 'credit',
+          amount: vendorShare,
+          note: `Online payment ${gatewayRef}`,
+        },
+      ],
+      { session },
+    );
+
+    if (cashback > 0) {
+      await User.updateOne(
+        { _id: order.userId },
+        { $inc: { walletBalance: cashback } },
+        { session },
+      );
+      await WalletTransaction.create(
+        [
+          {
+            userId: order.userId,
+            orderId: order._id,
+            type: 'credit',
+            amount: cashback,
+            reason: 'cashback',
+          },
+        ],
+        { session },
+      );
+    }
+
     return { received: true };
-  }
-
-  if (event !== 'payment.success') return { received: true, ignored: true };
-
-  await Payment.create({ orderId: order._id, gatewayRef, amount, status: 'success', raw: body });
-
-  order.paymentStatus = 'paid';
-
-  // store's share after the platform commission
-  const vendorShare = Math.round(amount * (1 - config.vendorCommissionRate) * 100) / 100;
-  await LedgerEntry.create({
-    vendorId: order.vendorId,
-    orderId: order._id,
-    type: 'credit',
-    amount: vendorShare,
-    note: `Online payment ${gatewayRef}`,
   });
-
-  // cashback for paying online
-  const cashback = Math.round(order.grandTotal * config.cashbackRate);
-  await User.updateOne({ _id: order.userId }, { $inc: { walletBalance: cashback } });
-  await WalletTransaction.create({
-    userId: order.userId,
-    orderId: order._id,
-    type: 'credit',
-    amount: cashback,
-    reason: 'cashback',
-  });
-  order.cashbackAmount = (order.cashbackAmount || 0) + cashback;
-  await order.save();
-
-  return { received: true };
 }
 
 module.exports = { initiatePayment, handleGatewayWebhook };

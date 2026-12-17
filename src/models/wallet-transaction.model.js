@@ -14,5 +14,12 @@ const walletTransactionSchema = new Schema(
 
 walletTransactionSchema.index({ userId: 1, createdAt: -1 });
 walletTransactionSchema.index({ orderId: 1 });
+walletTransactionSchema.index(
+  { orderId: 1, reason: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { reason: 'cashback', orderId: { $type: 'objectId' } },
+  },
+);
 
 module.exports = model('WalletTransaction', walletTransactionSchema);

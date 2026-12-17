@@ -14,5 +14,9 @@ const ledgerEntrySchema = new Schema(
 
 ledgerEntrySchema.index({ vendorId: 1, createdAt: -1 });
 ledgerEntrySchema.index({ orderId: 1 });
+ledgerEntrySchema.index(
+  { orderId: 1, type: 1 },
+  { unique: true, partialFilterExpression: { type: 'credit' } },
+);
 
 module.exports = model('LedgerEntry', ledgerEntrySchema);
