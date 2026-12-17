@@ -31,6 +31,7 @@ const orderSchema = new Schema(
   { timestamps: true },
 );
 
+orderSchema.index({ orderNumber: 1 }, { unique: true });
 orderSchema.index({ userId: 1, createdAt: -1 });
 orderSchema.index({ vendorId: 1, createdAt: -1 });
 

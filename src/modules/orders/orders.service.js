@@ -6,15 +6,48 @@ const Order = require('../../models/order.model');
 const OrderItem = require('../../models/order-item.model');
 const Payment = require('../../models/payment.model');
 const WalletTransaction = require('../../models/wallet-transaction.model');
+const Counter = require('../../models/counter.model');
 const notificationClient = require('../../integrations/notification.client');
 const invoiceClient = require('../../integrations/invoice.client');
 const riderClient = require('../../integrations/rider.client');
 const { haversineKm, deliveryFeeForKm } = require('../../utils/geo');
 const { badRequest, notFound, forbidden } = require('../../utils/http-error');
 
+async function initOrderNumberCounter() {
+  const existing = await Counter.findById('orderNumber').lean();
+  if (existing) return;
+
+  // Derive safe starting sequence above any pre-existing seeded QBxxxxxx numbers.
+  const agg = await Order.aggregate([
+    { $match: { orderNumber: /^QB\d+$/ } },
+    { $project: { num: { $toInt: { $substrBytes: ['$orderNumber', 2, 20] } } } },
+    { $group: { _id: null, maxNum: { $max: '$num' } } },
+  ]);
+  const maxNum = (agg[0] && agg[0].maxNum) || 100000;
+  const baseSeq = Math.max(0, maxNum - 100000);
+  await Counter.updateOne(
+    { _id: 'orderNumber' },
+    { $setOnInsert: { seq: baseSeq } },
+    { upsert: true },
+  );
+}
+
 async function nextOrderNumber() {
-  const count = await Order.countDocuments();
-  return `QB${100000 + count + 1}`;
+  let doc = await Counter.findOneAndUpdate(
+    { _id: 'orderNumber' },
+    { $inc: { seq: 1 } },
+    { new: true },
+  ).lean();
+
+  if (!doc) {
+    await initOrderNumberCounter();
+    doc = await Counter.findOneAndUpdate(
+      { _id: 'orderNumber' },
+      { $inc: { seq: 1 } },
+      { new: true },
+    ).lean();
+  }
+  return `QB${100000 + doc.seq}`;
 }
 
 function validatePlaceOrder(body) {
@@ -238,4 +271,11 @@ async function getOrderDetails(customer, orderId) {
   };
 }
 
-module.exports = { placeOrder, listMyOrders, getOrderDetails, formatOrderSummary };
+module.exports = {
+  placeOrder,
+  listMyOrders,
+  getOrderDetails,
+  formatOrderSummary,
+  nextOrderNumber,
+  initOrderNumberCounter,
+};

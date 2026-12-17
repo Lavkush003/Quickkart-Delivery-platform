@@ -15,10 +15,13 @@ require('../src/models/order-item.model');
 require('../src/models/payment.model');
 require('../src/models/ledger-entry.model');
 require('../src/models/wallet-transaction.model');
+require('../src/models/counter.model');
+const { initOrderNumberCounter } = require('../src/modules/orders/orders.service');
 
 async function main() {
   await connectDb();
   const synced = await mongoose.connection.syncIndexes();
+  await initOrderNumberCounter();
   console.log('Synced indexes:', synced);
   await mongoose.disconnect();
 }
