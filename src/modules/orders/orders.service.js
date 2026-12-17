@@ -10,7 +10,7 @@ const notificationClient = require('../../integrations/notification.client');
 const invoiceClient = require('../../integrations/invoice.client');
 const riderClient = require('../../integrations/rider.client');
 const { haversineKm, deliveryFeeForKm } = require('../../utils/geo');
-const { badRequest, notFound } = require('../../utils/http-error');
+const { badRequest, notFound, forbidden } = require('../../utils/http-error');
 
 async function nextOrderNumber() {
   const count = await Order.countDocuments();
@@ -180,6 +180,7 @@ async function getOrderDetails(customer, orderId) {
   if (!Types.ObjectId.isValid(orderId)) throw notFound('Order not found');
   const order = await Order.findById(orderId);
   if (!order) throw notFound('Order not found');
+  if (String(order.userId) !== String(customer._id)) throw forbidden();
 
   const [items, store, payments] = await Promise.all([
     OrderItem.find({ orderId: order._id }),
