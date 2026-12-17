@@ -8,18 +8,29 @@ async function getVersion(namespace, redisClient = getReadyClient()) {
   if (!redisClient) return local;
   try {
     const raw = await redisClient.get(`qb:ver:${namespace}`);
-    return raw ? Number(raw) || local : local;
+    const parsed = raw ? Number(raw) : 0;
+    const version = parsed > local ? parsed : local;
+    localVersions.set(namespace, version);
+    return version;
   } catch {
     return local;
   }
 }
 
 async function bumpVersion(namespace, redisClient = getReadyClient()) {
-  const nextLocal = (localVersions.get(namespace) || 1) + 1;
+  const prevLocal = localVersions.get(namespace) || 1;
+  const nextLocal = prevLocal + 1;
   localVersions.set(namespace, nextLocal);
   if (!redisClient) return nextLocal;
   try {
-    return await redisClient.incr(`qb:ver:${namespace}`);
+    const key = `qb:ver:${namespace}`;
+    let next = await redisClient.incr(key);
+    if (next <= prevLocal) {
+      next = prevLocal + 1;
+      await redisClient.set(key, String(next));
+    }
+    localVersions.set(namespace, next);
+    return next;
   } catch {
     return nextLocal;
   }

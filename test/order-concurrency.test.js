@@ -4,6 +4,8 @@ const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 const { connectDb } = require('../src/config/db');
 const User = require('../src/models/user.model');
+const Product = require('../src/models/product.model');
+const Category = require('../src/models/category.model');
 const Order = require('../src/models/order.model');
 const OrderItem = require('../src/models/order-item.model');
 const WalletTransaction = require('../src/models/wallet-transaction.model');
@@ -26,7 +28,6 @@ async function call(path, opts = {}) {
 let vendorHeaders;
 let vendorStoreId;
 let testProduct;
-let originalStock;
 let testCustomer;
 let testCustomerHeaders;
 
@@ -41,11 +42,17 @@ before(async () => {
   vendorHeaders = { authorization: `Bearer ${vLogin.body.data.token}` };
   vendorStoreId = vLogin.body.data.user.id;
 
-  const list = await call(`/stores/${vendorStoreId}/products?limit=20`);
-  assert.equal(list.status, 200);
-  testProduct = list.body.data.items.find((p) => p.price >= 50 && p.price <= 200) || list.body.data.items[0];
-  assert.ok(testProduct, 'expected a product in vendor store');
-  originalStock = testProduct.stock;
+  const cat = await Category.findOne({ isActive: true }).select('_id').lean();
+  const createdProd = await Product.create({
+    vendorId: vendorStoreId,
+    categoryId: cat._id,
+    name: `Concurrency Iso Item ${Date.now()}`,
+    price: 100,
+    mrp: 120,
+    status: 'active',
+  });
+  await Inventory.create({ productId: createdProd._id, stock: 30 });
+  testProduct = { id: String(createdProd._id), price: createdProd.price };
 
   const phone = `7${String(Date.now()).slice(-9)}`;
   const passwordHash = await bcrypt.hash('password123', 10);
@@ -66,12 +73,9 @@ before(async () => {
 });
 
 after(async () => {
-  if (testProduct && Number.isInteger(originalStock)) {
-    await call(`/vendor/products/${testProduct.id}/stock`, {
-      method: 'PUT',
-      headers: vendorHeaders,
-      body: JSON.stringify({ stock: originalStock }),
-    });
+  if (testProduct) {
+    await Inventory.deleteOne({ productId: testProduct.id });
+    await Product.deleteOne({ _id: testProduct.id });
   }
   if (testCustomer) {
     const orders = await Order.find({ userId: testCustomer._id }).select('_id').lean();
