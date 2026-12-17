@@ -31,4 +31,7 @@ const orderSchema = new Schema(
   { timestamps: true },
 );
 
+orderSchema.index({ userId: 1, createdAt: -1 });
+orderSchema.index({ vendorId: 1, createdAt: -1 });
+
 module.exports = model('Order', orderSchema);

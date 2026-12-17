@@ -12,4 +12,6 @@ const paymentSchema = new Schema(
   { timestamps: true },
 );
 
+paymentSchema.index({ orderId: 1 });
+
 module.exports = model('Payment', paymentSchema);

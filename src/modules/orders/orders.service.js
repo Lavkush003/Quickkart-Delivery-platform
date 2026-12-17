@@ -158,38 +158,70 @@ function formatOrderSummary(order, store) {
 async function listMyOrders(customer, query) {
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(50, Math.max(1, Number(query.limit) || 10));
+  const filter = { userId: customer._id };
 
-  const orders = await Order.find({ userId: customer._id }).sort({ createdAt: -1 });
+  const [total, orders] = await Promise.all([
+    Order.countDocuments(filter),
+    Order.find(filter)
+      .sort({ createdAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .lean(),
+  ]);
 
-  const result = [];
-  for (const o of orders) {
-    const items = await OrderItem.find({ orderId: o._id });
-    const store = await User.findById(o.vendorId);
-    result.push({
-      ...formatOrderSummary(o, store),
-      itemCount: items.reduce((n, i) => n + i.quantity, 0),
-      firstItemName: items[0] ? items[0].name : null,
-    });
+  if (orders.length === 0) {
+    return { items: [], page, limit, total };
   }
 
+  const orderIds = orders.map((o) => o._id);
+  const vendorIds = [...new Set(orders.map((o) => String(o.vendorId)))].map(
+    (id) => new Types.ObjectId(id),
+  );
+
+  const [itemSummaries, stores] = await Promise.all([
+    OrderItem.aggregate([
+      { $match: { orderId: { $in: orderIds } } },
+      { $sort: { _id: 1 } },
+      {
+        $group: {
+          _id: '$orderId',
+          itemCount: { $sum: '$quantity' },
+          firstItemName: { $first: '$name' },
+        },
+      },
+    ]),
+    User.find({ _id: { $in: vendorIds } }).select('storeName').lean(),
+  ]);
+
+  const itemSummaryByOrderId = new Map(itemSummaries.map((s) => [String(s._id), s]));
+  const storeById = new Map(stores.map((s) => [String(s._id), s]));
+
   return {
-    items: result.slice((page - 1) * limit, page * limit),
+    items: orders.map((o) => {
+      const summary = itemSummaryByOrderId.get(String(o._id));
+      const store = storeById.get(String(o.vendorId));
+      return {
+        ...formatOrderSummary(o, store),
+        itemCount: summary ? summary.itemCount : 0,
+        firstItemName: summary ? summary.firstItemName : null,
+      };
+    }),
     page,
     limit,
-    total: result.length,
+    total,
   };
 }
 
 async function getOrderDetails(customer, orderId) {
   if (!Types.ObjectId.isValid(orderId)) throw notFound('Order not found');
-  const order = await Order.findById(orderId);
+  const order = await Order.findById(orderId).lean();
   if (!order) throw notFound('Order not found');
   if (String(order.userId) !== String(customer._id)) throw forbidden();
 
   const [items, store, payments] = await Promise.all([
-    OrderItem.find({ orderId: order._id }),
-    User.findById(order.vendorId),
-    Payment.find({ orderId: order._id }),
+    OrderItem.find({ orderId: order._id }).select('productId name price quantity lineTotal').lean(),
+    User.findById(order.vendorId).select('storeName').lean(),
+    Payment.find({ orderId: order._id }).select('gatewayRef amount status').lean(),
   ]);
 
   return {
