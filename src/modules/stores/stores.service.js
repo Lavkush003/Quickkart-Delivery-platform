@@ -6,6 +6,25 @@ const { haversineKm, deliveryFeeForKm } = require('../../utils/geo');
 const { cacheAside, getVersion } = require('../../utils/cache');
 const { badRequest, notFound } = require('../../utils/http-error');
 
+let cachedMaxRadius = null;
+let cachedMaxRadiusAt = 0;
+
+async function getMaxStoreRadiusKm() {
+  if (cachedMaxRadius !== null && Date.now() - cachedMaxRadiusAt < 30000) {
+    return cachedMaxRadius;
+  }
+  const value = await cacheAside('qb:stores:max_radius', 60, async () => {
+    const doc = await User.findOne({ role: 'vendor', isActive: true })
+      .sort({ storeRadiusKm: -1 })
+      .select('storeRadiusKm')
+      .lean();
+    return Math.max(config.deliveryRadiusKm, (doc && doc.storeRadiusKm) || 0);
+  });
+  cachedMaxRadius = value;
+  cachedMaxRadiusAt = Date.now();
+  return value;
+}
+
 function parseLatLng(query) {
   const lat = Number(query.lat);
   const lng = Number(query.lng);
@@ -21,14 +40,7 @@ async function getNearbyStores({ lat, lng, openOnly = false }) {
   const storeVer = await getVersion('stores');
   const key = `qb:stores:nearby:v${storeVer}:${openOnly ? 'open' : 'all'}:${lat.toFixed(4)}:${lng.toFixed(4)}`;
   return cacheAside(key, 20, async () => {
-    const maxRadiusDoc = await User.findOne({ role: 'vendor', isActive: true })
-      .sort({ storeRadiusKm: -1 })
-      .select('storeRadiusKm')
-      .lean();
-    const maxRadiusKm = Math.max(
-      config.deliveryRadiusKm,
-      (maxRadiusDoc && maxRadiusDoc.storeRadiusKm) || 0,
-    );
+    const maxRadiusKm = await getMaxStoreRadiusKm();
 
     // Conservative degree bounding box (~110 km/deg) pre-filters via index before exact haversine check.
     const latDelta = maxRadiusKm / 110.0;

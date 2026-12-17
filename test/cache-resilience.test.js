@@ -94,10 +94,11 @@ test('cacheAside falls back cleanly to loader when Redis throws errors (Redis do
   };
 
   let loaderCalls = 0;
+  const brokenKey = `broken:${Date.now()}`;
   const results = await Promise.all(
     Array.from({ length: 10 }, () =>
       cacheAside(
-        `broken:${Date.now()}`,
+        brokenKey,
         15,
         async () => {
           loaderCalls++;

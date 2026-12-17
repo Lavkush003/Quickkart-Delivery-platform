@@ -1,6 +1,5 @@
 const { Types } = require('mongoose');
 const Product = require('../../models/product.model');
-const Inventory = require('../../models/inventory.model');
 const storesService = require('../stores/stores.service');
 const categoriesService = require('../categories/categories.service');
 const { toListItem } = require('../products/products.service');
@@ -27,25 +26,37 @@ async function getHomeFeed({ lat, lng }) {
       return { categories, stores: [], trendingProducts: [] };
     }
 
-    const trending = await Product.find({
-      vendorId: { $in: openStores.map((s) => new Types.ObjectId(s.id)) },
-      status: 'active',
-    })
-      .sort({ popularityScore: -1 })
-      .limit(20)
-      .select('name price mrp images categoryId')
-      .lean();
+    const trending = await Product.aggregate([
+      {
+        $match: {
+          vendorId: { $in: openStores.map((s) => new Types.ObjectId(s.id)) },
+          status: 'active',
+        },
+      },
+      { $sort: { popularityScore: -1 } },
+      { $limit: 20 },
+      {
+        $lookup: {
+          from: 'inventories',
+          localField: '_id',
+          foreignField: 'productId',
+          pipeline: [{ $project: { stock: 1 } }],
+          as: 'inv',
+        },
+      },
+      {
+        $project: {
+          name: 1,
+          price: 1,
+          mrp: 1,
+          images: 1,
+          categoryId: 1,
+          stock: { $ifNull: [{ $first: '$inv.stock' }, 0] },
+        },
+      },
+    ]);
 
-    let trendingProducts = [];
-    if (trending.length > 0) {
-      const inventories = await Inventory.find({
-        productId: { $in: trending.map((p) => p._id) },
-      })
-        .select('productId stock')
-        .lean();
-      const invByProductId = new Map(inventories.map((inv) => [String(inv.productId), inv]));
-      trendingProducts = trending.map((p) => toListItem(p, invByProductId.get(String(p._id))));
-    }
+    const trendingProducts = trending.map((p) => toListItem(p, { stock: p.stock }));
 
     return {
       categories,

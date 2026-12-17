@@ -1,4 +1,4 @@
-const { test, before } = require('node:test');
+const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 
 const BASE = process.env.BASE_URL || 'http://localhost:4000';
@@ -15,23 +15,42 @@ async function call(path, opts = {}) {
 }
 
 let auth;
+let vendorHeaders;
 let storeId;
 let product;
+let originalStock;
 
 before(async () => {
-  const login = await call('/auth/login', {
-    method: 'POST',
-    body: JSON.stringify({ phone: '9000000002', password: 'password123' }),
-  });
+  const [login, vLogin] = await Promise.all([
+    call('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ phone: '9000000002', password: 'password123' }),
+    }),
+    call('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ phone: '8000000001', password: 'password123' }),
+    }),
+  ]);
   assert.equal(login.status, 200);
+  assert.equal(vLogin.status, 200);
   auth = { authorization: `Bearer ${login.body.data.token}` };
-
-  const nearby = await call(`/stores/nearby?lat=${LAT}&lng=${LNG}`);
-  storeId = nearby.body.data.find((s) => s.isOpen).id;
+  vendorHeaders = { authorization: `Bearer ${vLogin.body.data.token}` };
+  storeId = vLogin.body.data.user.id;
 
   const list = await call(`/stores/${storeId}/products?limit=20`);
   product = list.body.data.items.find((p) => p.stock >= 20);
   assert.ok(product, 'expected a product with stock >= 20');
+  originalStock = product.stock;
+});
+
+after(async () => {
+  if (product && Number.isInteger(originalStock)) {
+    await call(`/vendor/products/${product.id}/stock`, {
+      method: 'PUT',
+      headers: vendorHeaders,
+      body: JSON.stringify({ stock: originalStock }),
+    });
+  }
 });
 
 test('concurrent POST /orders calls produce strictly unique orderNumbers', async () => {

@@ -38,8 +38,10 @@ function sendSignedWebhook(payload) {
 
 let testCustomer;
 let customerHeaders;
+let vendorHeaders;
 let vendorStoreId;
 let product;
+let originalStock;
 let createdOrderId;
 
 before(async () => {
@@ -54,22 +56,36 @@ before(async () => {
     walletBalance: 0,
   });
 
-  const login = await call('/auth/login', {
-    method: 'POST',
-    body: JSON.stringify({ phone, password: 'password123' }),
-  });
+  const [login, vLogin] = await Promise.all([
+    call('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ phone, password: 'password123' }),
+    }),
+    call('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ phone: '8000000001', password: 'password123' }),
+    }),
+  ]);
   assert.equal(login.status, 200);
+  assert.equal(vLogin.status, 200);
   customerHeaders = { authorization: `Bearer ${login.body.data.token}` };
-
-  const nearby = await call(`/stores/nearby?lat=${LAT}&lng=${LNG}`);
-  vendorStoreId = nearby.body.data.find((s) => s.isOpen).id;
+  vendorHeaders = { authorization: `Bearer ${vLogin.body.data.token}` };
+  vendorStoreId = vLogin.body.data.user.id;
 
   const list = await call(`/stores/${vendorStoreId}/products?limit=20`);
   product = list.body.data.items.find((p) => p.stock >= 5 && p.price >= 40);
   assert.ok(product, 'expected an in-stock product with price >= 40');
+  originalStock = product.stock;
 });
 
 after(async () => {
+  if (product && Number.isInteger(originalStock)) {
+    await call(`/vendor/products/${product.id}/stock`, {
+      method: 'PUT',
+      headers: vendorHeaders,
+      body: JSON.stringify({ stock: originalStock }),
+    });
+  }
   if (createdOrderId) {
     await Payment.deleteMany({ orderId: createdOrderId });
     await LedgerEntry.deleteMany({ orderId: createdOrderId });
