@@ -31,4 +31,8 @@ const userSchema = new Schema(
   { timestamps: true },
 );
 
+userSchema.index({ role: 1, isActive: 1, storeLat: 1, storeLng: 1 });
+userSchema.index({ role: 1, isActive: 1, isOpen: 1, storeLat: 1, storeLng: 1 });
+userSchema.index({ role: 1, isActive: 1, storeRadiusKm: -1 });
+
 module.exports = model('User', userSchema);

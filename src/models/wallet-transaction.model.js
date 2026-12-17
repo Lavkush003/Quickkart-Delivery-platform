@@ -12,4 +12,7 @@ const walletTransactionSchema = new Schema(
   { timestamps: true },
 );
 
+walletTransactionSchema.index({ userId: 1, createdAt: -1 });
+walletTransactionSchema.index({ orderId: 1 });
+
 module.exports = model('WalletTransaction', walletTransactionSchema);

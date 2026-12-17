@@ -11,4 +11,6 @@ const categorySchema = new Schema(
   { timestamps: true },
 );
 
+categorySchema.index({ isActive: 1, sortOrder: 1 });
+
 module.exports = model('Category', categorySchema);

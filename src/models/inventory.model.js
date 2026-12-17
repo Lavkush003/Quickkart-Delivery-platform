@@ -10,4 +10,6 @@ const inventorySchema = new Schema(
   { timestamps: true },
 );
 
+inventorySchema.index({ productId: 1 }, { unique: true });
+
 module.exports = model('Inventory', inventorySchema);

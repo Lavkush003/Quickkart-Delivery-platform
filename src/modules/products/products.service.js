@@ -13,7 +13,7 @@ function toListItem(p, inv) {
     name: p.name,
     price: p.price,
     mrp: p.mrp,
-    image: p.images[0] || null,
+    image: (p.images && p.images[0]) || null,
     categoryId: String(p.categoryId),
     stock: inv ? inv.stock : 0,
     inStock: !!inv && inv.stock > 0,
@@ -40,29 +40,47 @@ async function listStoreProducts(storeId, query) {
   if (query.sort === 'price_asc') sort = { price: 1 };
   if (query.sort === 'price_desc') sort = { price: -1 };
 
-  const all = await Product.find(filter).sort(sort);
-  const total = all.length;
-  const pageItems = all.slice((page - 1) * limit, page * limit);
+  const [total, pageItems] = await Promise.all([
+    Product.countDocuments(filter),
+    Product.find(filter)
+      .sort(sort)
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .select('name price mrp images categoryId')
+      .lean(),
+  ]);
 
-  const items = [];
-  for (const p of pageItems) {
-    const inv = await Inventory.findOne({ productId: p._id });
-    items.push(toListItem(p, inv));
-  }
+  if (pageItems.length === 0) return { items: [], page, limit, total };
 
-  return { items, page, limit, total };
+  const inventories = await Inventory.find({
+    productId: { $in: pageItems.map((p) => p._id) },
+  })
+    .select('productId stock')
+    .lean();
+  const invByProductId = new Map(inventories.map((inv) => [String(inv.productId), inv]));
+
+  return {
+    items: pageItems.map((p) => toListItem(p, invByProductId.get(String(p._id)))),
+    page,
+    limit,
+    total,
+  };
 }
 
 async function getProductDetails(productId) {
   if (!Types.ObjectId.isValid(productId)) throw notFound('Product not found');
-  const product = await Product.findById(productId)
-    .populate('vendorId', 'storeName storeAddress isOpen rating ratingCount')
-    .populate('categoryId', 'name');
+  const [product, inv] = await Promise.all([
+    Product.findById(productId)
+      .select('name description price mrp images attributes status vendorId categoryId')
+      .populate('vendorId', 'storeName storeAddress isOpen rating ratingCount')
+      .populate('categoryId', 'name')
+      .lean(),
+    Inventory.findOne({ productId }).select('stock').lean(),
+  ]);
   if (!product || product.status !== 'active' || !product.vendorId || !product.categoryId) {
     throw notFound('Product not found');
   }
 
-  const inv = await Inventory.findOne({ productId: product._id });
   const vendor = product.vendorId;
   const category = product.categoryId;
 

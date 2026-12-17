@@ -3,11 +3,12 @@ const Product = require('../../models/product.model');
 
 /** All active categories with how many active products each has. Shown on the app's home screen. */
 async function listCategories() {
-  const categories = await Category.find({ isActive: true }).sort({ sortOrder: 1 });
-
-  const counts = await Product.aggregate([
-    { $match: { status: 'active' } },
-    { $group: { _id: '$categoryId', count: { $sum: 1 } } },
+  const [categories, counts] = await Promise.all([
+    Category.find({ isActive: true }).sort({ sortOrder: 1 }).select('name slug image').lean(),
+    Product.aggregate([
+      { $match: { status: 'active' } },
+      { $group: { _id: '$categoryId', count: { $sum: 1 } } },
+    ]),
   ]);
   const countById = new Map(counts.map((c) => [String(c._id), c.count]));
 
