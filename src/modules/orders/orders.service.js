@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const { Types } = require('mongoose');
 const User = require('../../models/user.model');
 const Product = require('../../models/product.model');
@@ -7,11 +8,13 @@ const OrderItem = require('../../models/order-item.model');
 const Payment = require('../../models/payment.model');
 const WalletTransaction = require('../../models/wallet-transaction.model');
 const Counter = require('../../models/counter.model');
+const IdempotencyKey = require('../../models/idempotency-key.model');
 const notificationClient = require('../../integrations/notification.client');
 const invoiceClient = require('../../integrations/invoice.client');
 const riderClient = require('../../integrations/rider.client');
 const { haversineKm, deliveryFeeForKm } = require('../../utils/geo');
-const { badRequest, notFound, forbidden } = require('../../utils/http-error');
+const { withTransaction } = require('../../utils/transaction');
+const { HttpError, badRequest, notFound, forbidden } = require('../../utils/http-error');
 
 async function initOrderNumberCounter() {
   const existing = await Counter.findById('orderNumber').lean();
@@ -72,89 +75,198 @@ function validatePlaceOrder(body) {
   }
 }
 
+function hashOrderPayload({ storeId, items, paymentMethod, deliveryAddress }) {
+  const canonical = JSON.stringify({
+    storeId: String(storeId),
+    items: items.map((i) => ({ productId: String(i.productId), quantity: i.quantity })),
+    paymentMethod,
+    deliveryAddress: {
+      line1: deliveryAddress.line1,
+      lat: deliveryAddress.lat,
+      lng: deliveryAddress.lng,
+    },
+  });
+  return crypto.createHash('sha256').update(canonical).digest('hex');
+}
+
+function mergeOrderItems(items) {
+  const qtyByProduct = new Map();
+  for (const it of items) {
+    const pid = String(it.productId);
+    qtyByProduct.set(pid, (qtyByProduct.get(pid) || 0) + it.quantity);
+  }
+  // Sort productIds deterministically so concurrent transactions lock inventory rows in the same order.
+  return [...qtyByProduct.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([productId, quantity]) => ({ productId, quantity }));
+}
+
 /**
  * Places an order.
  * Body: { storeId, items: [{ productId, quantity, price }], paymentMethod, deliveryAddress: { line1, lat, lng } }
  * `price` is the price the app showed the customer on the product screen.
  */
-async function placeOrder(customer, body) {
+async function placeOrder(customer, body, rawIdempotencyKey) {
   validatePlaceOrder(body);
   const { storeId, items, paymentMethod, deliveryAddress } = body;
 
-  const store = await User.findById(storeId);
-  if (!store || store.role !== 'vendor' || !store.isActive) throw notFound('Store not found');
-  if (!store.isOpen) throw badRequest('Store is closed');
+  let idemRecord = null;
+  const idempotencyKey =
+    typeof rawIdempotencyKey === 'string' && rawIdempotencyKey.trim()
+      ? rawIdempotencyKey.trim().slice(0, 128)
+      : null;
 
-  const distanceKm = haversineKm(deliveryAddress.lat, deliveryAddress.lng, store.storeLat, store.storeLng);
-  if (distanceKm > (store.storeRadiusKm || 8)) throw badRequest('Store does not deliver to this address');
-
-  // 1. check products and stock
-  const lines = [];
-  let itemTotal = 0;
-  for (const it of items) {
-    const product = await Product.findById(it.productId);
-    if (!product || product.status !== 'active' || String(product.vendorId) !== String(store._id)) {
-      throw badRequest(`Product ${it.productId} is not available in this store`);
+  if (idempotencyKey) {
+    const requestHash = hashOrderPayload(body);
+    try {
+      idemRecord = await IdempotencyKey.create({
+        userId: customer._id,
+        key: idempotencyKey,
+        requestHash,
+        status: 'in_progress',
+      });
+    } catch (err) {
+      if (err && err.code === 11000) {
+        const existing = await IdempotencyKey.findOne({
+          userId: customer._id,
+          key: idempotencyKey,
+        }).lean();
+        if (existing) {
+          if (existing.requestHash !== requestHash) {
+            throw badRequest('Idempotency-Key reused with different request payload');
+          }
+          if (existing.status === 'completed') {
+            return existing.responseBody;
+          }
+          throw new HttpError(409, 'Order request with this Idempotency-Key is already in progress');
+        }
+      }
+      throw err;
     }
-    const inv = await Inventory.findOne({ productId: product._id });
-    if (!inv || inv.stock < it.quantity) throw badRequest(`${product.name} is out of stock`);
-
-    // Always compute pricing from the authoritative database product price, never client input.
-    const unitPrice = product.price;
-    lines.push({ product, quantity: it.quantity, unitPrice });
-    itemTotal += unitPrice * it.quantity;
   }
 
-  const deliveryFee = deliveryFeeForKm(distanceKm);
-  const grandTotal = itemTotal + deliveryFee;
+  let order;
+  let store;
+  try {
+    const mergedItems = mergeOrderItems(items);
+    const productObjectIds = mergedItems.map((m) => new Types.ObjectId(m.productId));
 
-  // 2. take payment from wallet if chosen
-  let paymentStatus = 'pending';
-  if (paymentMethod === 'wallet') {
-    const fresh = await User.findById(customer._id);
-    if (fresh.walletBalance < grandTotal) throw badRequest('Insufficient wallet balance');
-    fresh.walletBalance = fresh.walletBalance - grandTotal;
-    await fresh.save();
-    paymentStatus = 'paid';
-  }
+    store = await User.findById(storeId)
+      .select('role isActive isOpen storeName storeLat storeLng storeRadiusKm')
+      .lean();
+    if (!store || store.role !== 'vendor' || !store.isActive) throw notFound('Store not found');
+    if (!store.isOpen) throw badRequest('Store is closed');
 
-  // 3. reduce stock
-  for (const l of lines) {
-    await Inventory.updateOne({ productId: l.product._id }, { $inc: { stock: -l.quantity } });
-  }
+    const distanceKm = haversineKm(deliveryAddress.lat, deliveryAddress.lng, store.storeLat, store.storeLng);
+    if (distanceKm > (store.storeRadiusKm || 8)) throw badRequest('Store does not deliver to this address');
 
-  // 4. create the order
-  const order = await Order.create({
-    orderNumber: await nextOrderNumber(),
-    userId: customer._id,
-    vendorId: store._id,
-    paymentMethod,
-    paymentStatus,
-    itemTotal,
-    deliveryFee,
-    grandTotal,
-    deliveryAddress,
-  });
+    const deliveryFee = deliveryFeeForKm(distanceKm);
 
-  for (const l of lines) {
-    await OrderItem.create({
-      orderId: order._id,
-      productId: l.product._id,
-      name: l.product.name,
-      price: l.unitPrice,
-      quantity: l.quantity,
-      lineTotal: l.unitPrice * l.quantity,
+    const committed = await withTransaction(async (session) => {
+      const products = await Product.find({ _id: { $in: productObjectIds } })
+        .select('vendorId status name price')
+        .session(session)
+        .lean();
+      const productById = new Map(products.map((p) => [String(p._id), p]));
+
+      const lines = [];
+      let itemTotal = 0;
+      for (const item of mergedItems) {
+        const product = productById.get(item.productId);
+        if (!product || product.status !== 'active' || String(product.vendorId) !== String(store._id)) {
+          throw badRequest(`Product ${item.productId} is not available in this store`);
+        }
+
+        // Atomic conditional decrement inside transaction prevents negative stock under concurrency.
+        const updatedInv = await Inventory.findOneAndUpdate(
+          { productId: product._id, stock: { $gte: item.quantity } },
+          { $inc: { stock: -item.quantity } },
+          { new: true, session },
+        );
+        if (!updatedInv) throw badRequest(`${product.name} is out of stock`);
+
+        // Always compute pricing from the authoritative database product price, never client input.
+        const unitPrice = product.price;
+        lines.push({ product, quantity: item.quantity, unitPrice });
+        itemTotal += unitPrice * item.quantity;
+      }
+
+      const grandTotal = itemTotal + deliveryFee;
+
+      let paymentStatus = 'pending';
+      if (paymentMethod === 'wallet') {
+        const debitedUser = await User.findOneAndUpdate(
+          { _id: customer._id, walletBalance: { $gte: grandTotal } },
+          { $inc: { walletBalance: -grandTotal } },
+          { new: true, session },
+        );
+        if (!debitedUser) throw badRequest('Insufficient wallet balance');
+        paymentStatus = 'paid';
+      }
+
+      const orderNumber = await nextOrderNumber();
+      const [createdOrder] = await Order.create(
+        [
+          {
+            orderNumber,
+            userId: customer._id,
+            vendorId: store._id,
+            paymentMethod,
+            paymentStatus,
+            itemTotal,
+            deliveryFee,
+            grandTotal,
+            deliveryAddress,
+          },
+        ],
+        { session },
+      );
+
+      await OrderItem.insertMany(
+        lines.map((l) => ({
+          orderId: createdOrder._id,
+          productId: l.product._id,
+          name: l.product.name,
+          price: l.unitPrice,
+          quantity: l.quantity,
+          lineTotal: l.unitPrice * l.quantity,
+        })),
+        { session },
+      );
+
+      if (paymentMethod === 'wallet') {
+        await WalletTransaction.create(
+          [
+            {
+              userId: customer._id,
+              orderId: createdOrder._id,
+              type: 'debit',
+              amount: grandTotal,
+              reason: 'order_payment',
+            },
+          ],
+          { session },
+        );
+      }
+
+      const summary = formatOrderSummary(createdOrder, store);
+      if (idemRecord) {
+        await IdempotencyKey.updateOne(
+          { _id: idemRecord._id },
+          { $set: { status: 'completed', responseBody: summary } },
+          { session },
+        );
+      }
+
+      return createdOrder;
     });
-  }
 
-  if (paymentMethod === 'wallet') {
-    await WalletTransaction.create({
-      userId: customer._id,
-      orderId: order._id,
-      type: 'debit',
-      amount: grandTotal,
-      reason: 'order_payment',
-    });
+    order = committed;
+  } catch (err) {
+    if (idemRecord) {
+      await IdempotencyKey.deleteOne({ _id: idemRecord._id, status: 'in_progress' }).catch(() => {});
+    }
+    throw err;
   }
 
   // 5. notify, invoice, rider
@@ -167,7 +279,15 @@ async function placeOrder(customer, body) {
   order.riderName = rider.riderName;
   await order.save();
 
-  return formatOrderSummary(order, store);
+  const finalSummary = formatOrderSummary(order, store);
+  if (idemRecord) {
+    await IdempotencyKey.updateOne(
+      { _id: idemRecord._id },
+      { $set: { responseBody: finalSummary } },
+    ).catch(() => {});
+  }
+
+  return finalSummary;
 }
 
 function formatOrderSummary(order, store) {
