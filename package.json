@@ -1,0 +1,26 @@
+{
+  "name": "quickbasket-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "QuickBasket: a sample quick-commerce API written for a backend developer hiring assignment.",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "seed": "node scripts/seed.js",
+    "seed:small": "SEED_SCALE=small node scripts/seed.js",
+    "bench": "node scripts/bench.js",
+    "gateway:webhook": "node scripts/gateway-sim.js",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.1",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.8.1"
+  }
+}
