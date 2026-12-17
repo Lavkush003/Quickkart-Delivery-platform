@@ -24,6 +24,9 @@ function validatePlaceOrder(body) {
   for (const it of items) {
     if (!it.productId || !Types.ObjectId.isValid(it.productId)) throw badRequest('invalid productId');
     if (!Number.isInteger(it.quantity) || it.quantity < 1) throw badRequest('invalid quantity');
+    if (it.price !== undefined && (typeof it.price !== 'number' || !Number.isFinite(it.price) || it.price < 0)) {
+      throw badRequest('invalid item price');
+    }
   }
   if (!['wallet', 'online', 'cod'].includes(paymentMethod)) throw badRequest('invalid paymentMethod');
   if (
@@ -63,7 +66,8 @@ async function placeOrder(customer, body) {
     const inv = await Inventory.findOne({ productId: product._id });
     if (!inv || inv.stock < it.quantity) throw badRequest(`${product.name} is out of stock`);
 
-    const unitPrice = it.price != null ? it.price : product.price;
+    // Always compute pricing from the authoritative database product price, never client input.
+    const unitPrice = product.price;
     lines.push({ product, quantity: it.quantity, unitPrice });
     itemTotal += unitPrice * it.quantity;
   }
@@ -153,7 +157,7 @@ function formatOrderSummary(order, store) {
 /** Logged-in customer's order history, newest first. Query: page, limit */
 async function listMyOrders(customer, query) {
   const page = Math.max(1, Number(query.page) || 1);
-  const limit = Math.min(50, Number(query.limit) || 10);
+  const limit = Math.min(50, Math.max(1, Number(query.limit) || 10));
 
   const orders = await Order.find({ userId: customer._id }).sort({ createdAt: -1 });
 

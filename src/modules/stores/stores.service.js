@@ -1,3 +1,4 @@
+const { Types } = require('mongoose');
 const config = require('../../config');
 const User = require('../../models/user.model');
 const Product = require('../../models/product.model');
@@ -45,6 +46,7 @@ async function getNearbyStores({ lat, lng }) {
 }
 
 async function getStoreProfile(storeId) {
+  if (!Types.ObjectId.isValid(storeId)) throw notFound('Store not found');
   const v = await User.findById(storeId);
   if (!v || v.role !== 'vendor' || !v.isActive) throw notFound('Store not found');
   return {

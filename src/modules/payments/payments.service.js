@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const { Types } = require('mongoose');
 const config = require('../../config');
 const User = require('../../models/user.model');
@@ -5,7 +6,7 @@ const Order = require('../../models/order.model');
 const Payment = require('../../models/payment.model');
 const LedgerEntry = require('../../models/ledger-entry.model');
 const WalletTransaction = require('../../models/wallet-transaction.model');
-const { badRequest, notFound, forbidden } = require('../../utils/http-error');
+const { badRequest, unauthorized, notFound, forbidden } = require('../../utils/http-error');
 
 /**
  * Customer starts an online payment. In production this creates an order at the
@@ -26,6 +27,21 @@ async function initiatePayment(customer, { orderId }) {
   };
 }
 
+function verifyWebhookSignature(headers, rawBody) {
+  const sig = headers && headers['x-gateway-signature'];
+  if (typeof sig !== 'string' || !/^[0-9a-f]{64}$/i.test(sig)) {
+    throw unauthorized('Invalid webhook signature');
+  }
+  const expected = crypto
+    .createHmac('sha256', config.gatewayWebhookSecret)
+    .update(rawBody || '')
+    .digest();
+  const actual = Buffer.from(sig, 'hex');
+  if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+    throw unauthorized('Invalid webhook signature');
+  }
+}
+
 /**
  * Called by the payment gateway when a payment succeeds or fails.
  * Body: { event: 'payment.success' | 'payment.failed', gatewayRef, orderId, amount }
@@ -34,8 +50,15 @@ async function initiatePayment(customer, { orderId }) {
  * The gateway retries a webhook until it gets a 2xx response.
  */
 async function handleGatewayWebhook(headers, rawBody, body) {
+  verifyWebhookSignature(headers, rawBody);
+
   const { event, gatewayRef, orderId, amount } = body || {};
-  if (!event || !gatewayRef || !orderId) throw badRequest('invalid webhook payload');
+  if (!event || !gatewayRef || !orderId || !Types.ObjectId.isValid(orderId)) {
+    throw badRequest('invalid webhook payload');
+  }
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0) {
+    throw badRequest('invalid webhook amount');
+  }
 
   const order = await Order.findById(orderId);
   if (!order) throw notFound('Order not found');

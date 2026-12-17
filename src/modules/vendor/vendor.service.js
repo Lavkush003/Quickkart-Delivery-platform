@@ -1,3 +1,4 @@
+const { Types } = require('mongoose');
 const Product = require('../../models/product.model');
 const Inventory = require('../../models/inventory.model');
 const { badRequest, notFound } = require('../../utils/http-error');
@@ -12,6 +13,7 @@ async function setStoreOpen(vendor, { isOpen }) {
 
 /** Store owner updates price / status of one of their products. */
 async function updateProduct(vendor, productId, body) {
+  if (!Types.ObjectId.isValid(productId)) throw notFound('Product not found');
   const product = await Product.findOne({ _id: productId, vendorId: vendor._id });
   if (!product) throw notFound('Product not found');
 
@@ -33,6 +35,7 @@ async function updateProduct(vendor, productId, body) {
 
 /** Store owner sets the stock count after a physical count / new delivery. */
 async function setStock(vendor, productId, { stock }) {
+  if (!Types.ObjectId.isValid(productId)) throw notFound('Product not found');
   if (!Number.isInteger(stock) || stock < 0) throw badRequest('stock must be a non-negative integer');
   const product = await Product.findOne({ _id: productId, vendorId: vendor._id });
   if (!product) throw notFound('Product not found');
