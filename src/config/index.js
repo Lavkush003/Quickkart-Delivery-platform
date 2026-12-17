@@ -5,6 +5,7 @@ module.exports = {
   mongoUri:
     process.env.MONGO_URI ||
     'mongodb://localhost:27017/quickbasket?replicaSet=rs0&directConnection=true',
+  redisUrl: process.env.REDIS_URL || '',
   jwtSecret: process.env.JWT_SECRET || 'quickbasket-secret',
   jwtExpiresIn: '7d',
   gatewayWebhookSecret: process.env.GATEWAY_WEBHOOK_SECRET || 'whsec_local_dev',

@@ -1,6 +1,7 @@
 const { Types } = require('mongoose');
 const Product = require('../../models/product.model');
 const Inventory = require('../../models/inventory.model');
+const { bumpVersion } = require('../../utils/cache');
 const { badRequest, notFound } = require('../../utils/http-error');
 
 /** Store owner opens or closes their store (e.g. lunch break, out of stock, end of day). */
@@ -8,6 +9,7 @@ async function setStoreOpen(vendor, { isOpen }) {
   if (typeof isOpen !== 'boolean') throw badRequest('isOpen must be true or false');
   vendor.isOpen = isOpen;
   await vendor.save();
+  await bumpVersion('stores');
   return { id: String(vendor._id), isOpen: vendor.isOpen };
 }
 
@@ -30,6 +32,7 @@ async function updateProduct(vendor, productId, body) {
     product.status = body.status;
   }
   await product.save();
+  await bumpVersion('catalog');
   return { id: String(product._id), price: product.price, mrp: product.mrp, status: product.status };
 }
 
@@ -40,6 +43,7 @@ async function setStock(vendor, productId, { stock }) {
   const product = await Product.findOne({ _id: productId, vendorId: vendor._id });
   if (!product) throw notFound('Product not found');
   await Inventory.updateOne({ productId: product._id }, { $set: { stock } }, { upsert: true });
+  await bumpVersion('catalog');
   return { productId: String(product._id), stock };
 }
 
